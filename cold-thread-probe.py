@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -18,6 +19,7 @@ OLD_ERROR = "codex app-server method 'thread/start' timed out after 15s"
 FAKE_ENTRYPOINT = """\
 import sys
 import time
+sys.path.insert(0, __CHECKOUT__)
 from tests.fakes.providers.codex_app_server import FakeAppServer, main
 
 thread_start = FakeAppServer._HANDLERS['thread/start']
@@ -62,7 +64,8 @@ def run_probe(repo, expected, artifacts):
     session_source_sha256 = hashlib.sha256(session_source.read_bytes()).hexdigest()
     fake = FakeCodex(artifacts, [{"steps": [{"kind": "message", "text": REPLY}]}])
     entrypoint = artifacts / "slow_codex.py"
-    entrypoint.write_text(FAKE_ENTRYPOINT.replace("__DELAY__", str(DELAY_SECONDS)), encoding="utf-8")
+    shim = FAKE_ENTRYPOINT.replace("__CHECKOUT__", repr(str(repo))).replace("__DELAY__", str(DELAY_SECONDS))
+    entrypoint.write_text(shim, encoding="utf-8")
     fake_command = shlex.join([sys.executable, str(entrypoint), "--state-dir", str(fake.state_dir)])
     fake.bin.write_text(f'#!/bin/sh\nexec {fake_command} "$@"\n', encoding="utf-8")
     model = {"provider": "openai", "default": "gpt-5.5", "openai_runtime": "codex_app_server",
@@ -91,6 +94,14 @@ def run_probe(repo, expected, artifacts):
                    and elapsed_delays[0] >= DELAY_SECONDS)
 
     passed = reached_start and wire_clean and matched
+    if not passed:
+        # The native helper uses a fresh synthetic home and allowlisted environment.
+        # Keep only short diagnostics; never echo child configuration or the environment.
+        from agent.redact import redact_sensitive_text
+        diagnostic = (result.stderr + "\n" + result.stdout)[-3500:]
+        diagnostic = redact_sensitive_text(diagnostic, force=True)
+        diagnostic = re.sub(r"sk-[a-zA-Z0-9_-]+", "[redacted]", diagnostic)
+        print(json.dumps({"cli_diagnostic": diagnostic, "observed_methods": methods[:12]}))
     print(json.dumps({
         "expected": expected, "head": head, "passed": passed, "cli_exit_code": result.returncode,
         "cli_elapsed_s": round(result.wall_s, 3), "delay_s": DELAY_SECONDS,
