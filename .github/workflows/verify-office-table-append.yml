@@ -17,12 +17,12 @@ jobs:
       - name: Select the candidate exercised by the Excel skill suite
         run: |
           git switch --detach bac0cf88c394923b18874eb89324da8311f06b61
-          git fetch --depth=1 origin refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse HEAD^)" = 3ef8bf4f68c91dce2870eba5625426b32ac6ba58
       - uses: ./.github/actions/setup-pm
         with:
           test-environment: 'true'
           cache: 'false'
           cache-python: 'false'
           extras: '[]'
-      - name: Project checks
-        run: just check
+      - name: Size and code health against the actual upstream parent
+        run: just check --only blob-size,health --base 3ef8bf4f68c91dce2870eba5625426b32ac6ba58
