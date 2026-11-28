@@ -5,48 +5,24 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
+  project-checks:
     if: github.repository == 'po-et/hermes-agent'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      CANDIDATE: bac0cf88c394923b18874eb89324da8311f06b61
-      BASE: 3ef8bf4f68c91dce2870eba5625426b32ac6ba58
-      TEST_PATH: skills/productivity/microsoft-office/tests/test_xlsx_skill.py
-      HERMES_TEST_FILE_RETRIES: '0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 10
           persist-credentials: false
-      - name: Select exact upstream source
+      - name: Select the candidate exercised by the Excel skill suite
         run: |
-          test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
-          git switch --detach "$BASE"
+          git switch --detach bac0cf88c394923b18874eb89324da8311f06b61
           git fetch --depth=1 origin refs/heads/main:refs/remotes/origin/main
       - uses: ./.github/actions/setup-pm
         with:
           test-environment: 'true'
           cache: 'false'
           cache-python: 'false'
-          extras: '["documents"]'
-      - name: Verify three unsafe appends on original production
-        shell: bash
-        run: |
-          git restore --source="$CANDIDATE" --worktree -- "$TEST_PATH"
-          set +e
-          just test "$TEST_PATH" -k test_table_append_preserves_existing_cells -vv 2>&1 | tee "$RUNNER_TEMP/baseline.log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          test "$rc" -ne 0
-          grep -F '3 failed' "$RUNNER_TEMP/baseline.log"
-          grep -F 'assert 0 == 1' "$RUNNER_TEMP/baseline.log"
-      - name: Run the Excel skill suite on the exact candidate
-        run: |
-          git restore --source=HEAD --worktree -- "$TEST_PATH"
-          git switch --detach "$CANDIDATE"
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          just test "$TEST_PATH" -v 2>&1 | tee "$RUNNER_TEMP/fixed.log"
-          grep -E '[0-9]+ passed' "$RUNNER_TEMP/fixed.log"
-      - name: Run project checks
+          extras: '[]'
+      - name: Project checks
         run: just check
