@@ -1,0 +1,55 @@
+name: Verify cold Codex thread startup
+on:
+  push:
+    branches: [verify/codex-cold-thread-start]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      HERMES_TEST_FILE_RETRIES: '0'
+      REGRESSION: tests/agent/transports/test_codex_app_server_session.py
+      CANDIDATE: 94051358ca352e3afb2efa761ddf4a7f24e81fd5
+      BASE: 29bbd2d97b8e5bcda44d7e02ee2239a93afd5e58
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Select original production source
+        run: |
+          cp cold-thread-probe.py "$RUNNER_TEMP/probe.py"
+          test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
+          git switch --detach "$BASE"
+          git fetch --depth=1 origin refs/heads/main:refs/remotes/origin/main
+      - uses: ./.github/actions/setup-pm
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          extras: '[]'
+      - name: Reproduce through the CLI on original production
+        run: '"$HERMES_PYTHON" -I -B "$RUNNER_TEMP/probe.py" base --repo "$PWD"'
+      - name: Verify new regression distinguishes slow startup from a stalled server
+        shell: bash
+        run: |
+          git restore --source="$CANDIDATE" --worktree -- "$REGRESSION"
+          set +e
+          just test "$REGRESSION" -k test_cold_thread_start -v 2>&1 | tee "$RUNNER_TEMP/baseline-tests.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -ne 0
+          grep -F 'thread/start timed out' "$RUNNER_TEMP/baseline-tests.log"
+          grep -E '1 failed, 1 passed|1 passed, 1 failed' "$RUNNER_TEMP/baseline-tests.log"
+      - name: Select fixed production and run the same CLI probe
+        run: |
+          git switch --detach "$CANDIDATE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          "$HERMES_PYTHON" -I -B "$RUNNER_TEMP/probe.py" fixed --repo "$PWD"
+      - name: Test the transport and session lifecycle
+        run: just test "$REGRESSION" tests/agent/transports/test_codex_app_server.py
+      - name: Project checks
+        run: just check
