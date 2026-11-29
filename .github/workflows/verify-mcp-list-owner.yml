@@ -1,0 +1,37 @@
+name: Verify MCP list against its running gateway
+on:
+  push:
+    branches: [verify/mcp-list-live-owner-fixed]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Select the exact candidate
+        run: |
+          cp .github/workflows/verify-mcp-list-probe.py "$RUNNER_TEMP/probe.py"
+          git switch --detach 8d28abef2d7a0ced421e61018a2ddfe5e21ba5b1
+      - uses: ./.github/actions/setup-pm
+        id: setup
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          extras: '["mcp"]'
+      - name: Compare both profiles and the offline control
+        env:
+          TEST_PYTHON: ${{ steps.setup.outputs.python-path }}
+        run: '"$TEST_PYTHON" -I -B "$RUNNER_TEMP/probe.py" fixed --repo "$GITHUB_WORKSPACE"'
+      - name: Run the MCP configuration suite
+        env:
+          HERMES_TEST_FILE_RETRIES: '0'
+        run: just test tests/hermes_cli/test_mcp_config.py
+      - name: Check the candidate against its upstream parent
+        run: just check --base bc66a6e86bb67ceea3eaa6f613784c38813a4fa3
