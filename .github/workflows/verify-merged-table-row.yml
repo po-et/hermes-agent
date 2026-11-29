@@ -1,0 +1,32 @@
+name: Verify Excel table append with merged ranges
+on:
+  push:
+    branches: [verify/office-table-append-merged-range]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Select the exact PR candidate
+        run: |
+          git switch --detach e0694f1e125c73be72f93a0fc46a7859292c7072
+          test "$(git rev-parse HEAD^^)" = 3ef8bf4f68c91dce2870eba5625426b32ac6ba58
+      - uses: ./.github/actions/setup-pm
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          extras: '["documents"]'
+      - name: Excel skill CLI and workbook regressions
+        env:
+          HERMES_TEST_FILE_RETRIES: '0'
+        run: just test skills/productivity/microsoft-office/tests/test_xlsx_skill.py
+      - name: Project checks against the upstream base
+        run: just check --base 3ef8bf4f68c91dce2870eba5625426b32ac6ba58
