@@ -1,0 +1,36 @@
+name: Verify MCP diagnosis with an existing gateway
+on:
+  push:
+    branches: [verify/mcp-probe-scope]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Select published source
+        run: |
+          cp .github/workflows/probe_support.py .github/workflows/probe_scope.py "$RUNNER_TEMP/"
+          git switch --detach 8d28abef2d7a0ced421e61018a2ddfe5e21ba5b1
+      - uses: ./.github/actions/setup-pm
+        id: setup
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          extras: '["mcp"]'
+      - name: Observe a working probe and a failed gateway registration
+        env:
+          TEST_PYTHON: ${{ steps.setup.outputs.python-path }}
+        run: '"$TEST_PYTHON" -I -B "$RUNNER_TEMP/probe_scope.py" base'
+      - name: Check cached lazy status without another server launch
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          TEST_PYTHON: ${{ steps.setup.outputs.python-path }}
+        run: '"$TEST_PYTHON" -I -B "$RUNNER_TEMP/probe_support.py" --repo "$GITHUB_WORKSPACE"'
