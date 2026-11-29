@@ -97,16 +97,16 @@ async def read_owner_status(launch_home, profile, descriptor, expected):
     async with connect(url, subprotocols=protocols, proxy=None, open_timeout=15) as socket:
         try:
             previous = None
-        async with asyncio.timeout(45):
+            async with asyncio.timeout(45):
                 while True:
                     answer = await rpc(socket, "mcp.servers.status")
                     assert "result" in answer, ("shared owner refused MCP status", answer.get("error", {}).get("code"))
                     rows = {row["name"]: row for row in answer["result"]["servers"] if row["name"] in NAMES}
                     actual = {name: row["status"] for name, row in rows.items()}
                     if actual != previous:
-                    print("owner status", profile.name, actual, flush=True)
-                    previous = actual
-                if actual == expected:
+                        print("owner status", profile.name, actual, flush=True)
+                        previous = actual
+                    if actual == expected:
                         assert all(rows[name]["tools"] > 0 for name in rows if actual[name] == CONNECTED)
                         return actual
                     await asyncio.sleep(0.25)
