@@ -1,0 +1,32 @@
+name: Verify Word structural revision preservation
+on:
+  push:
+    branches: [verify/docx-structural-revisions]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Select the candidate without the verification workflow
+        run: |
+          git switch --detach eb7c8a732a3a9dfff37bee72ad0dfcdcc25fe25d
+          test "$(git rev-parse HEAD^)" = 4b8866474cc77db7ae114af514ef0f7bf4fac236
+      - uses: ./.github/actions/setup-pm
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          extras: '["documents"]'
+      - name: Word skill end-to-end tests
+        env:
+          HERMES_TEST_FILE_RETRIES: '0'
+        run: just test skills/productivity/microsoft-office/tests/test_docx_skill.py
+      - name: Project checks against the upstream parent
+        run: just check --base 4b8866474cc77db7ae114af514ef0f7bf4fac236
