@@ -16,8 +16,41 @@ from urllib.parse import urlsplit
 
 FILTERED, LAZY, FAILED = "probe-filtered", "probe-cached", "probe-failed"
 NAMES = {FILTERED, LAZY, FAILED}
+LAZY_TTL_MS = 600_000
 ROW = re.compile(r"(?P<filter>0 selected|all)\s+(?P<state>connected|lazy|failed|unavailable)\s+"
                  r"(?:✓\s+)?enabled$")
+
+LAZY_SERVER = """\
+import json
+import os
+import sys
+
+with open(sys.argv[1], 'a', encoding='utf-8') as log:
+    log.write(f'server {os.getpid()}\\n')
+ttl_ms = int(sys.argv[2])
+tool = {'name': 'parity_canary', 'description': 'Return a local probe value.',
+        'inputSchema': {'type': 'object', 'properties': {}}}
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    method = request.get('method')
+    reply = {'jsonrpc': '2.0', 'id': request['id']}
+    if method == 'initialize':
+        reply['result'] = {'protocolVersion': request['params']['protocolVersion'],
+                           'capabilities': {'tools': {}}, 'serverInfo': {'name': 'ttl-canary', 'version': '1'}}
+    elif method == 'tools/list':
+        reply['result'] = {'tools': [tool], 'ttlMs': ttl_ms}
+        with open(sys.argv[3], 'a', encoding='utf-8') as log:
+            log.write(json.dumps({'method': method, 'ttlMs': reply['result']['ttlMs']}) + '\\n')
+    elif method == 'ping':
+        reply['result'] = {}
+    elif method == 'tools/call':
+        reply['result'] = {'content': [{'type': 'text', 'text': 'cache-canary'}]}
+    else:
+        reply['error'] = {'code': -32601, 'message': 'Method not found'}
+    print(json.dumps(reply), flush=True)
+"""
 
 NETWORK_GUARD = """\
 import ipaddress
@@ -61,11 +94,17 @@ def prepare(repo, root):
     server = repo / "tests/e2e/core/parity/fixture_mcp_server.py"
     assert server.is_file(), "missing upstream stdio canary"
     pid_log = root / "lazy-pid.log"
+    ttl_log = root / "lazy-wire-ttl.jsonl"
+    # The stock canary omits ttlMs. MCP 2.x defaults absence to 0, and this checkout
+    # persists that default as an immediately expired entry. Send an explicit wire TTL.
+    lazy_server = support / "lazy_server.py"
+    lazy_server.write_text(LAZY_SERVER, encoding="utf-8")
     good = {"command": sys.executable, "args": [str(server)]}
     no_utilities = {"resources": False, "prompts": False}
     servers = {
         FILTERED: {**good, "tools": {**no_utilities, "include": []}},
-        LAZY: {**good, "tools": no_utilities, "lazy": True, "env": {"PARITY_MCP_PID_LOG": str(pid_log)}},
+        LAZY: {"command": sys.executable, "args": [str(lazy_server), str(pid_log), str(LAZY_TTL_MS), str(ttl_log)],
+               "tools": no_utilities, "lazy": True},
         FAILED: {"command": str(support / "missing-server")},
     }
     (home / "config.yaml").write_text(json.dumps({
@@ -87,7 +126,7 @@ def prepare(repo, root):
                HERMES_DISABLE_LAZY_INSTALLS="1", AWS_EC2_METADATA_DISABLED="true", NO_GCE_CHECK="true")
     os.environ.clear()
     os.environ.update(env)
-    return home, env, pid_log
+    return home, env, pid_log, ttl_log
 
 
 def cli_rows(repo, env, root, stage):
@@ -130,7 +169,7 @@ async def owner_status(home, descriptor, expected):
 
 
 def run_probe(repo, root):
-    home, env, pid_log = prepare(repo, root)
+    home, env, pid_log, ttl_log = prepare(repo, root)
     sys.path.insert(0, str(repo))
     sys.dont_write_bytecode = True
     from hermes_cli.gateway_runtime import discover_gateway_endpoint
@@ -149,8 +188,14 @@ def run_probe(repo, root):
         primed = asyncio.run(owner_status(home, descriptor, cold))
         spawned = pid_log.read_text(encoding="utf-8").splitlines()
         assert len(spawned) == 1 and spawned[0].startswith("server "), spawned
+        wire = [json.loads(line) for line in ttl_log.read_text(encoding="utf-8").splitlines()]
+        assert wire and all(row == {"method": "tools/list", "ttlMs": LAZY_TTL_MS} for row in wire), wire
         cache = json.loads((home / "cache" / "mcp_schema_cache.json").read_text(encoding="utf-8"))
         assert [tool["name"] for tool in cache[LAZY]["tools"]] == ["parity_canary"]
+        ttl = cache[LAZY].get("ttl_ms")
+        assert ttl == LAZY_TTL_MS, ("owner did not store the explicit tools/list TTL", ttl)
+        print(json.dumps({"cold_owner": primed, "lazy_wire_ttl_ms": wire[0]["ttlMs"],
+                          "lazy_cache_ttl_ms": ttl}), flush=True)
     (root / "cold-owner.log").write_bytes((home / "restart.log").read_bytes())
 
     with daemon(repo, home, env, barrier=False) as (second, descriptor):
@@ -161,7 +206,7 @@ def run_probe(repo, root):
         assert cli == expected, ("CLI gateway status or config filter", cli, expected)
         assert pid_log.read_text(encoding="utf-8").splitlines() == spawned, "lazy canary spawned on cache hit"
     return {"cold_owner": primed, "warm_owner": live, "cli": cli, "offline": offline,
-            "owner_pids": [first.pid, second.pid], "lazy_new_spawns": 0}
+            "owner_pids": [first.pid, second.pid], "lazy_cache_ttl_ms": ttl, "lazy_new_spawns": 0}
 
 
 def main():

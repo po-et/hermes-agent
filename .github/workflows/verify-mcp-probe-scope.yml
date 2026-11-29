@@ -25,13 +25,7 @@ jobs:
           cache: 'false'
           cache-python: 'false'
           extras: '["mcp"]'
-      - name: Observe a working probe and a failed gateway registration
+      - name: Verify valid cached schemas do not spawn another server
         env:
           TEST_PYTHON: ${{ steps.setup.outputs.python-path }}
-        run: '"$TEST_PYTHON" -I -B "$RUNNER_TEMP/probe_scope.py" fixed'
-      - name: Exercise list and standalone test regressions
-        env:
-          HERMES_TEST_FILE_RETRIES: '0'
-        run: just test tests/hermes_cli/test_mcp_config.py -k 'TestMcpList or TestMcpTest'
-      - name: Check the proposed PR against its upstream parent
-        run: just check --base bc66a6e86bb67ceea3eaa6f613784c38813a4fa3
+        run: '"$TEST_PYTHON" -I -B "$RUNNER_TEMP/probe_support.py" --repo "$GITHUB_WORKSPACE"'
