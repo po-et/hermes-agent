@@ -24,12 +24,38 @@ QUOTA_MESSAGE = (
 )
 CAPACITY_MESSAGE = "Provider overloaded; try again shortly."
 DETAIL = re.compile(r"upstream.*(?:rate.limit|429)|rate.limit.*upstream", re.I)
-WAIT = re.compile(r"Provider temporarily unavailable.*retrying automatically.*\bcycle 1/1\b", re.I)
+WAIT = re.compile(r"Provider (?:temporarily )?unavailable.*retrying automatically.*\bcycle 1/1\b", re.I)
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
+DIAGNOSTIC = re.compile(
+    r"error|exception|traceback|warn|failed|refused|not found|unavailable|retry|cycle|"
+    r"endpoint|api.mode|provider|responses|completions|model|gateway|HTTP [345]\d\d",
+    re.I,
+)
+INFERENCE_ROUTES = {
+    "/chat/completions": "chat-completions", "/v1/chat/completions": "chat-completions",
+    "/v1/v1/chat/completions": "chat-completions",
+    "/responses": "responses", "/v1/responses": "responses", "/v1/v1/responses": "responses",
+    "/messages": "anthropic-messages", "/v1/messages": "anthropic-messages",
+    "/v1/v1/messages": "anthropic-messages",
+}
+MODELS_ROUTES = {"/models", "/v1/models", "/v1/v1/models"}
+OLLAMA_DISCOVERY_ROUTES = {"/api/show", "/api/tags", "/api/version"}
+
+
+def safe_diagnostics(output, project, repo):
+    output = ANSI.sub("", output)
+    for literal in (API_KEY, BODY_MARKER, str(project.parent), str(repo)):
+        output = output.replace(literal, "[redacted]")
+    output = re.sub(r"http[s]?://[^\s'\"\x60]+", "[endpoint]", output)
+    output = re.sub(r"(?:/[^\s/:'\"]+){2,}", "[path]", output)
+    output = re.sub(r"\bsk-[A-Za-z0-9_-]+", "[redacted]", output)
+    output = re.sub(r"(?i)(authorization|x-api-key|api[_ -]?key)\s*[:=]\s*\S+", r"\1=[redacted]", output)
+    output = re.sub(r"\{\s*[\"'](?:error|message|metadata)[\"']\s*:.*", "[provider payload]", output)
+    return [line.strip()[:260] for line in output.splitlines() if DIAGNOSTIC.search(line)][-10:]
 
 
 def includes_prompt(row):
-    if row.get("role") != "user":
+    if not isinstance(row, dict) or row.get("role") != "user":
         return False
     content = row.get("content")
     if isinstance(content, list):
@@ -42,6 +68,7 @@ class Provider(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.message = message
         self.calls = []
+        self.routes = []
         self.unexpected_requests = 0
 
     @property
@@ -64,35 +91,65 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def sampled_path(self):
+        path = urlsplit(self.path).path
+        if len(self.server.routes) < 25:
+            self.server.routes.append({
+                "method": self.command,
+                "path": "/".join(
+                    part if re.fullmatch(r"[\w.-]{0,64}", part) else "[redacted]"
+                    for part in path.split("/")
+                ).replace(API_KEY, "[redacted]"),
+            })
+        return path
+
     def do_GET(self):
-        if urlsplit(self.path).path == "/v1/models":
-            self.respond(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
+        path = self.sampled_path()
+        if path in MODELS_ROUTES:
+            self.respond(200, {
+                "object": "list",
+                "data": [{"id": MODEL, "object": "model", "context_length": 32768}],
+            })
             return
-        self.server.unexpected_requests += 1
+        if path not in OLLAMA_DISCOVERY_ROUTES:
+            self.server.unexpected_requests += 1
         self.respond(404, {"error": {"message": "Unexpected probe request"}})
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/v1/chat/completions":
-            self.server.unexpected_requests += 1
+        path = self.sampled_path()
+        family = INFERENCE_ROUTES.get(path)
+        if family is None:
+            if path not in OLLAMA_DISCOVERY_ROUTES:
+                self.server.unexpected_requests += 1
             self.respond(404, {"error": {"message": "Unexpected probe request"}})
             return
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length))
+        messages = payload.get("input", []) if family == "responses" else payload.get("messages", [])
+        prompt_matches = (
+            PROMPT in messages if isinstance(messages, str) else any(includes_prompt(row) for row in messages)
+        )
         self.server.calls.append({
+            "family": family,
             "stream": payload.get("stream") is True,
             "model_matches": payload.get("model") == MODEL,
-            "prompt_matches": any(includes_prompt(row) for row in payload.get("messages", [])),
-            "synthetic_auth_matches": self.headers.get("Authorization") == f"Bearer {API_KEY}",
+            "prompt_matches": prompt_matches,
+            "synthetic_auth_matches": (
+                self.headers.get("Authorization") == f"Bearer {API_KEY}"
+                or (family == "anthropic-messages" and self.headers.get("x-api-key") == API_KEY)
+            ),
             "sdk_retry": self.headers.get("x-stainless-retry-count"),
         })
-        self.respond(503, {
-            "error": {
-                "message": self.server.message,
-                "type": "server_error",
-                "code": "server_error",
-                "metadata": {"probe_only": BODY_MARKER, "api_key": API_KEY},
-            }
-        })
+        error = {
+            "message": self.server.message,
+            "type": "overloaded_error" if family == "anthropic-messages" else "server_error",
+            "code": "server_error",
+            "metadata": {"probe_only": BODY_MARKER, "api_key": API_KEY},
+        }
+        envelope = {"error": error}
+        if family == "anthropic-messages":
+            envelope["type"] = "error"
+        self.respond(503, envelope)
 
 
 def setup_home(root, base_url, repo):
@@ -159,6 +216,7 @@ def run_case(name, message, expected, repo, root):
             server.shutdown()
             thread.join(timeout=5)
         calls = list(server.calls)
+        routes = list(server.routes)
         unexpected_requests = server.unexpected_requests
 
     output = ANSI.sub("", completed.stdout + "\n" + completed.stderr)
@@ -166,10 +224,11 @@ def run_case(name, message, expected, repo, root):
     wait_lines = list(dict.fromkeys(line.strip() for line in lines if WAIT.search(line)))
     terminal_lines = [line for line in lines if "API failed after" in line]
     stream_pattern = [call["stream"] for call in calls]
+    families = {call["family"] for call in calls}
     # Two logical calls (beginning and after the sole recovery wait). The real streaming
     # path may additionally issue one non-streaming 5xx detail probe on the first error.
     wire_ok = (
-        stream_pattern in ([False, False], [True, True], [True, False, True])
+        len(families) == 1 and stream_pattern in ([False, False], [True, True], [True, False, True])
         and all(
             call["model_matches"] and call["prompt_matches"]
             and call["synthetic_auth_matches"] and call["sdk_retry"] in (None, "0")
@@ -191,17 +250,24 @@ def run_case(name, message, expected, repo, root):
         "wire_has_two_model_attempts": wire_ok,
         "only_expected_http_routes": unexpected_requests == 0,
     }
-    # Emit no raw text, request bodies, provider response bodies, or auth values.
+    # Emit only bounded diagnostics, never raw bodies, query strings, or auth values.
     return {
         "case": name,
         "checks": checks,
         "cli_exit_code": completed.returncode,
         "completion_posts": len(calls),
         "streaming_requests": stream_pattern,
+        "inference_families": sorted(families),
         "sdk_retry_counts": [call["sdk_retry"] for call in calls],
+        "model_matches": [call["model_matches"] for call in calls],
+        "prompt_matches": [call["prompt_matches"] for call in calls],
+        "synthetic_auth_matches": [call["synthetic_auth_matches"] for call in calls],
+        "sampled_http_routes": routes,
         "unexpected_http_requests": unexpected_requests,
         "wait_has_quota_detail": wait_has_quota,
         "wait_notices": len(wait_lines),
+        "cli_stdout": safe_diagnostics(completed.stdout, project, repo),
+        "cli_stderr": safe_diagnostics(completed.stderr, project, repo),
     }
 
 
