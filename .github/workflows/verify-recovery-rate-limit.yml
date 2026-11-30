@@ -1,0 +1,27 @@
+name: Verify Hermes auto-recovery notices
+on:
+  push:
+    branches: [verify/recovery-rate-limit-baseline]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Select the source under test
+        run: |
+          cp .github/verification/recovery_probe.py "$RUNNER_TEMP/recovery_probe.py"
+          git switch --detach 64a0dbbceddb39f81e54f01cc83b48d403b40274
+      - uses: ./.github/actions/setup-pm
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+      - name: Exercise the CLI against two loopback provider responses
+        run: '"$HERMES_PYTHON" -I -B "$RUNNER_TEMP/recovery_probe.py" base --repo "$PWD"'
