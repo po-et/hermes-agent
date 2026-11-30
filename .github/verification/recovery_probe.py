@@ -39,7 +39,7 @@ INFERENCE_ROUTES = {
     "/v1/v1/messages": "anthropic-messages",
 }
 MODELS_ROUTES = {"/models", "/v1/models", "/v1/v1/models"}
-OLLAMA_DISCOVERY_ROUTES = {"/api/show", "/api/tags", "/api/version"}
+DISCOVERY_ROUTES = {"/api/show", "/api/tags", "/api/version", "/api/v1/models", "/v1/props", "/props", "/version"}
 
 
 def safe_diagnostics(output, project, repo):
@@ -108,10 +108,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in MODELS_ROUTES:
             self.respond(200, {
                 "object": "list",
-                "data": [{"id": MODEL, "object": "model", "context_length": 32768}],
+                "data": [{"id": MODEL, "object": "model", "context_length": 131072}],
             })
             return
-        if path not in OLLAMA_DISCOVERY_ROUTES:
+        if path not in DISCOVERY_ROUTES:
             self.server.unexpected_requests += 1
         self.respond(404, {"error": {"message": "Unexpected probe request"}})
 
@@ -119,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.sampled_path()
         family = INFERENCE_ROUTES.get(path)
         if family is None:
-            if path not in OLLAMA_DISCOVERY_ROUTES:
+            if path not in DISCOVERY_ROUTES:
                 self.server.unexpected_requests += 1
             self.respond(404, {"error": {"message": "Unexpected probe request"}})
             return
@@ -164,7 +164,7 @@ def setup_home(root, base_url, repo):
             "default": MODEL,
             "base_url": base_url,
             "api_mode": "chat_completions",
-            "context_length": 32768,
+            "context_length": 131072,
         },
         "agent": {"api_max_retries": 1, "auto_recovery_cycles": 1},
         "display": {"streaming": False},
