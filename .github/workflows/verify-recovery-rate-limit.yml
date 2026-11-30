@@ -1,0 +1,35 @@
+name: Validate proxy daily-limit diagnostics
+on:
+  push:
+    branches: [verify/recovery-rate-limit-final]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Save the test harness and select the final source
+        run: |
+          cp .github/verification/recovery_probe.py "$RUNNER_TEMP/recovery_probe.py"
+          git switch --detach d58c31140b57187ceea6e2513cd397c70d11eafc
+      - uses: ./.github/actions/setup-pm
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+      - name: Verify the candidate CLI behavior
+        run: |
+          test "$(git rev-parse HEAD^)" = 64a0dbbceddb39f81e54f01cc83b48d403b40274
+          "$HERMES_PYTHON" -I -B "$RUNNER_TEMP/recovery_probe.py" fixed --repo "$PWD"
+      - name: Recovery, terminal copy, error classification, and status-stream tests
+        env:
+          HERMES_TEST_FILE_RETRIES: '0'
+        run: just test tests/agent/test_turn_recovery_autorecover.py tests/agent/test_failed_turn_chat_copy.py tests/agent/test_error_classifier.py tests/agent/test_retry_exhaustion_partial_retention.py tests/gateway/test_api_server_status_stream.py
+      - name: Project checks
+        run: just check --base 64a0dbbceddb39f81e54f01cc83b48d403b40274
