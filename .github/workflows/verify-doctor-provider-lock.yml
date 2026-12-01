@@ -1,0 +1,42 @@
+name: Verify Windows Doctor snapshot-lock baseline
+on:
+  push:
+    branches:
+      - verify/doctor-provider-lock-baseline
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Keep the probe outside the baseline checkout
+        shell: pwsh
+        run: Copy-Item .github/probes/doctor-provider-lock.py "$env:RUNNER_TEMP/doctor-provider-lock.py"
+      - name: Check out original production source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 68a579f098e57b22e4b7d768735af81cd8246059
+          persist-credentials: false
+      - name: Prepare the project test interpreter
+        id: pm
+        uses: ./.github/actions/setup-pm
+        with:
+          extras: '[]'
+          test-environment: 'true'
+          cache: 'false'
+      - name: Verify healthy registration and reproduce the sharing violation
+        shell: pwsh
+        env:
+          PROBE_PYTHON: ${{ steps.pm.outputs.python-path }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($head -ne '68a579f098e57b22e4b7d768735af81cd8246059') { throw "Unexpected baseline HEAD: $head" }
+          & $env:PROBE_PYTHON "$env:RUNNER_TEMP/doctor-provider-lock.py" baseline
+          exit $LASTEXITCODE
