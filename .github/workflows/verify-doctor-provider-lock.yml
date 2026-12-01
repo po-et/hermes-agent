@@ -1,0 +1,59 @@
+name: Verify Windows Plugin Doctor snapshot cleanup
+on:
+  push:
+    branches: [verify/doctor-provider-lock-release]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Keep probes and check out the exact candidate
+        shell: bash
+        run: |
+          cp .github/probes/doctor-provider-lock.py "$RUNNER_TEMP/doctor-provider-lock.py"
+          cp .github/probes/warm-doctor.py "$RUNNER_TEMP/warm-doctor.py"
+          git switch --detach c668dfab0304524a1796fc4dbdf6b358254d4975
+          test "$(git rev-parse HEAD^)" = 68a579f098e57b22e4b7d768735af81cd8246059
+      - uses: ./.github/actions/setup-pm
+        id: pm
+        with:
+          extras: '[]'
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+      - name: Native Windows public CLI cases
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PROBE_PYTHON: ${{ steps.pm.outputs.python-path }}
+        run: |
+          & $env:PROBE_PYTHON "$env:RUNNER_TEMP/doctor-provider-lock.py" fixed
+          exit $LASTEXITCODE
+      - name: Check an already-loaded provider can still lazy-import
+        shell: pwsh
+        env:
+          PROBE_PYTHON: ${{ steps.pm.outputs.python-path }}
+        run: |
+          & $env:PROBE_PYTHON "$env:RUNNER_TEMP/warm-doctor.py" "$env:GITHUB_WORKSPACE"
+          exit $LASTEXITCODE
+      - name: Plugin Doctor and provider snapshot regression tests
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          HERMES_TEST_FILE_RETRIES: '0'
+        run: just test tests/hermes_cli/test_plugin_dev.py tests/hermes_cli/test_plugin_doctor_unload.py tests/providers/test_provider_snapshot_lifetime.py tests/providers/test_provider_snapshot_reclaim.py tests/providers/test_provider_plugin_concurrent_scan.py tests/providers/test_provider_plugin_update.py
+      - name: Project checks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: just check --base 68a579f098e57b22e4b7d768735af81cd8246059
