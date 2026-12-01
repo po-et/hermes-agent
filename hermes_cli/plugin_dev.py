@@ -63,13 +63,16 @@ def _doctor_runtime(plugin_path: Path):
     Private Doctor machinery, not a plugin test framework. Registration code runs under a temporary
     HERMES_HOME with outbound socket connects blocked.
     """
+    from providers.plugin_reload import temporary_plugin_snapshots
+
     stack = ExitStack()
     try:
         # The temp dir enters the stack FIRST so any failure below (ENOSPC / KeyboardInterrupt in
         # copytree) removes it instead of stranding a hermes-plugin-doctor-* directory.
-        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="hermes-plugin-doctor-")))
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="hermes-plugin-doctor-"))).resolve()
         bundled = home / "bundled-plugins"
         plugins_root = home / "plugins"
+        stack.enter_context(temporary_plugin_snapshots(plugins_root, home / "provider-snapshots"))
         bundled.mkdir(parents=True)
         plugins_root.mkdir(parents=True)
         staging_root = plugins_root / plugin_path.name

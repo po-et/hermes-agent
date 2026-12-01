@@ -53,6 +53,20 @@ _SETUP_WAIT_SECONDS = 30
 # One directory per process for the frozen copies; removed on a normal exit, reclaimed later otherwise.
 _snapshot_root: Path | None = None
 _snapshot_lock = threading.Lock()
+# Doctor owns the lifetime of frozen copies made from its staged plugin tree.
+_temporary_roots: dict[Path, Path] = {}
+
+
+@contextlib.contextmanager
+def temporary_plugin_snapshots(plugins_dir: Path, snapshot_dir: Path):
+    """Use a caller-owned snapshot directory for plugins staged under plugins_dir."""
+    with _snapshot_lock:
+        _temporary_roots[plugins_dir] = snapshot_dir
+    try:
+        yield
+    finally:
+        with _snapshot_lock:
+            del _temporary_roots[plugins_dir]
 
 
 def _owner_gone(root: Path) -> bool:
@@ -141,15 +155,22 @@ def _new_root() -> Path:
     return root
 
 
+def _root_for_plugin(plugin_dir: Path) -> Path:
+    global _snapshot_root
+    with _snapshot_lock:
+        for staged_dir, root in _temporary_roots.items():
+            if plugin_dir.is_relative_to(staged_dir):
+                return root
+        if _snapshot_root is None:
+            _snapshot_root = _new_root()
+        return _snapshot_root
+
+
 def _snapshot(plugin_dir: Path, module_name: str) -> Path:
     """A frozen copy of *plugin_dir* for *module_name* (per home, plugin and tree), named like the original
     (load errors key on it). Copied into a private directory and published by one rename, so a concurrent scan
     never imports a half-written copy; a failed copy leaves nothing behind."""
-    global _snapshot_root
-    with _snapshot_lock:
-        if _snapshot_root is None:
-            _snapshot_root = _new_root()
-    target = _snapshot_root / module_name / plugin_dir.name
+    target = _root_for_plugin(plugin_dir) / module_name / plugin_dir.name
     if target.is_dir():
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
