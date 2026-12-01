@@ -67,7 +67,7 @@ def _doctor_runtime(plugin_path: Path):
     try:
         # The temp dir enters the stack FIRST so any failure below (ENOSPC / KeyboardInterrupt in
         # copytree) removes it instead of stranding a hermes-plugin-doctor-* directory.
-        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="hermes-plugin-doctor-")))
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="hermes-plugin-doctor-"))).resolve()
         bundled = home / "bundled-plugins"
         plugins_root = home / "plugins"
         bundled.mkdir(parents=True)
@@ -113,6 +113,10 @@ def _doctor_runtime(plugin_path: Path):
                 f"Expected one plugin manifest, discovered {len(manifests)} under {staging_root}")
         manifest = manifests[0]
         if manifest.kind == "model-provider":
+            # Import after binding Doctor's environment: provider discovery reads the bundled directory.
+            from providers.plugin_reload import temporary_plugin_snapshots
+
+            stack.enter_context(temporary_plugin_snapshots(plugins_root, home / "provider-snapshots"))
             with _load_model_provider(staged, manifest) as registered:
                 yield SimpleNamespace(manifest=manifest, manager=manager, registered_tools=(),
                                       registered_hooks=(), registered_providers=registered)

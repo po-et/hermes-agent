@@ -413,6 +413,33 @@ def test_doctor_loads_model_provider_plugins_through_provider_discovery(tmp_path
     assert any("registered no ProviderProfile" in f.message for f in report.findings)
 
 
+def test_doctor_cleans_up_an_enumerated_provider(tmp_path: Path) -> None:
+    from hermes_cli.plugin_dev import doctor_plugin
+
+    plugin = tmp_path / "enumerating"
+    plugin.mkdir()
+    (plugin / "plugin.yaml").write_text("name: enumerating\nkind: model-provider\n", encoding="utf-8")
+    imports = tmp_path / "imports.txt"
+    (plugin / "__init__.py").write_text(
+        "from pathlib import Path\n"
+        "from providers import list_providers, register_provider\n"
+        "from providers.base import ProviderProfile\n"
+        f"with Path({str(imports)!r}).open('a', encoding='utf-8') as out:\n"
+        "    print(__file__, file=out)\n"
+        "list_providers()\n"
+        "register_provider(ProviderProfile(name='enumerating', auth_type='external_process',\n"
+        "                                  process_command='unused'))\n",
+        encoding="utf-8")
+
+    report = doctor_plugin(plugin)
+    assert report.ok, report.format_text()
+    assert report.registered_providers == ("enumerating",)
+    imported_files = imports.read_text(encoding="utf-8").splitlines()
+    assert imported_files
+    assert all(not Path(path).exists() for path in imported_files)
+    assert (plugin / "__init__.py").is_file()
+
+
 def test_doctor_loads_a_model_provider_plugin_from_its_category(tmp_path: Path) -> None:
     """``plugins/model-providers/<name>`` is the runtime layout; the provider loader must get the
     staged plugin directory, not the category around it."""
