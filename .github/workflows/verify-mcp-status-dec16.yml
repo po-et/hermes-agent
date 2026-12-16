@@ -1,0 +1,55 @@
+name: Verify current MCP list and test integration
+on:
+  push:
+    branches: [verify/mcp-list-dec16]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Select the exact integration tree
+        run: |
+          cp .github/workflows/{verify_profiles,probe_support,verify_scope}.py "$RUNNER_TEMP/"
+          git switch --detach 0b3706189a1d0e835e1088bd66f9d94fab2f34e2
+          git diff --check 555819290103c2535c05634852715504d9848aaa HEAD
+      - uses: ./.github/actions/setup-pm
+        id: setup
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          extras: '["mcp"]'
+      - name: Reproduce the config-only result on the exact upstream revision
+        id: baseline
+        env:
+          TEST_PYTHON: ${{ steps.setup.outputs.python-path }}
+        run: |
+          git switch --detach 555819290103c2535c05634852715504d9848aaa
+          "$TEST_PYTHON" -I -B "$RUNNER_TEMP/verify_profiles.py" base --repo "$GITHUB_WORKSPACE"
+          git switch --detach 0b3706189a1d0e835e1088bd66f9d94fab2f34e2
+          test "$(git rev-parse HEAD)" = "0b3706189a1d0e835e1088bd66f9d94fab2f34e2"
+          git rev-parse 'HEAD^{tree}'
+      - name: Compare the offline CLI and opposite states in two live profiles
+        env:
+          TEST_PYTHON: ${{ steps.setup.outputs.python-path }}
+        run: '"$TEST_PYTHON" -I -B "$RUNNER_TEMP/verify_profiles.py" fixed --repo "$GITHUB_WORKSPACE"'
+      - name: Compare independent probe with the still-failed registration
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.baseline.outcome == 'success' }}
+        env:
+          TEST_PYTHON: ${{ steps.setup.outputs.python-path }}
+        run: '"$TEST_PYTHON" -I -B "$RUNNER_TEMP/verify_scope.py" fixed'
+      - name: Run the current MCP CLI journeys
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.baseline.outcome == 'success' }}
+        env:
+          HERMES_TEST_FILE_RETRIES: '0'
+        run: just test tests/hermes_cli/test_mcp_cli_journeys.py
+      - name: Run the project checks against the integration base
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.baseline.outcome == 'success' }}
+        run: just check --base 555819290103c2535c05634852715504d9848aaa
