@@ -1,0 +1,41 @@
+name: Verify daily quota notices after outage budget changes
+on:
+  push:
+    branches: [verify/dec18-recovery-hc18a]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Save the test harness and select the final source
+        run: |
+          cp .github/verification/recovery_probe.py "$RUNNER_TEMP/recovery_probe.py"
+          git switch --detach 51adb1ad42934088a33e36dee0be616db5d0b3fa
+      - uses: ./.github/actions/setup-pm
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+      - name: Reproduce both scenarios on current upstream
+        run: |
+          git switch --detach b9fbeac7b1b162459827ec50a87c5ebfa840975e
+          "$HERMES_PYTHON" -I -B "$RUNNER_TEMP/recovery_probe.py" base --repo "$PWD"
+      - name: Verify the candidate CLI behavior
+        run: |
+          git switch --detach 51adb1ad42934088a33e36dee0be616db5d0b3fa
+          test "$(git rev-parse HEAD^1)" = d58c31140b57187ceea6e2513cd397c70d11eafc
+          test "$(git rev-parse HEAD^2)" = b9fbeac7b1b162459827ec50a87c5ebfa840975e
+          "$HERMES_PYTHON" -I -B "$RUNNER_TEMP/recovery_probe.py" fixed --repo "$PWD"
+      - name: Recovery, terminal copy, error classification, and status-stream tests
+        env:
+          HERMES_TEST_FILE_RETRIES: '0'
+        run: just test tests/agent/test_turn_recovery_autorecover.py tests/agent/test_failed_turn_chat_copy.py tests/agent/test_error_classifier.py tests/agent/test_retry_exhaustion_partial_retention.py tests/gateway/test_api_server_status_stream.py
+      - name: Project checks
+        run: just check --base b9fbeac7b1b162459827ec50a87c5ebfa840975e
