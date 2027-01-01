@@ -1,0 +1,58 @@
+name: Verify MCP list fallback on RPC failure
+on:
+  push:
+    branches: ['verify/jan01-list*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'po-et/hermes-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HERMES_TEST_FILE_RETRIES: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          clean: false
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Select test-only commit
+        run: |
+          git switch --detach HEAD^
+          test "$(git rev-parse HEAD)" = "7fc31bb2c8f6d6e45f0511204dbb87418636f4a2"
+          git rev-parse HEAD 'HEAD^{tree}'
+          git diff --check HEAD^ HEAD
+      - uses: ./.github/actions/setup-pm
+        id: setup
+        with:
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          extras: '["mcp"]'
+      - name: Show that suppressing the fallback breaks the new assertion
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          p = Path("hermes_cli/mcp_config.py")
+          data = p.read_text()
+          anchor = "# The gateway may stop after discovery or predate the status method.\n        return {}"
+          assert data.count(anchor) == 1
+          p.write_text(data.replace(anchor, 'return {"ready": "connected"}'))
+          PY
+          rc=0
+          "${{ steps.setup.outputs.python-path }}" -m pytest -q tests/hermes_cli/test_mcp_cli_journeys.py::test_cli_list_reports_the_selected_gateways_snapshot --tb=short | tee "$RUNNER_TEMP/before.log" || rc=$?
+          git show HEAD:hermes_cli/mcp_config.py > hermes_cli/mcp_config.py
+          git diff --exit-code
+          test "$rc" = 1
+          grep -Fi 'unavailable' "$RUNNER_TEMP/before.log"
+          grep -F '1 failed' "$RUNNER_TEMP/before.log"
+      - name: Verify the unmodified product and the extended journeys
+        if: always() && steps.setup.outcome == 'success'
+        run: |
+          git diff --exit-code
+          just test tests/hermes_cli/test_mcp_cli_journeys.py
+      - name: Review test-only delta
+        if: always() && steps.setup.outcome == 'success'
+        run: just check --base 0b3706189a1d0e835e1088bd66f9d94fab2f34e2
